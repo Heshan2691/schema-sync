@@ -108,7 +108,7 @@ export function SchemaCanvas({ roomId = "demo-room" }: { roomId?: string }) {
   ]);
 
   const onNodeDragStop = useCallback(
-    (_: React.MouseEvent, node: TableNodeType) => {
+    (_: unknown, node: TableNodeType) => {
       moveTable(node.id, node.position);
     },
     [moveTable],
