@@ -33,10 +33,17 @@ func main() {
 	}
 	defer dbPool.Close()
 
-	// 2. Connect to Redis
-	rdb := redis.NewClient(&redis.Options{
-		Addr: redisAddr,
-	})
+	// 2. Connect to Redis (supports REDIS_URL with TLS/auth for Upstash, or REDIS_ADDR locally)
+	var redisOpts *redis.Options
+	if redisURL := os.Getenv("REDIS_URL"); redisURL != "" {
+		redisOpts, err = redis.ParseURL(redisURL)
+		if err != nil {
+			log.Fatalf("Invalid REDIS_URL: %v", err)
+		}
+	} else {
+		redisOpts = &redis.Options{Addr: redisAddr}
+	}
+	rdb := redis.NewClient(redisOpts)
 	defer rdb.Close()
 
 	// 3. Initialize PostgreSQL schema & Redis Pub/Sub
