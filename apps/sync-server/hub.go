@@ -34,6 +34,23 @@ type Room struct {
 	updates [][]byte
 }
 
+type Hub struct {
+	mu      sync.RWMutex
+	rooms   map[string]*Room
+	store   *Store
+	pubsub  *PubSub
+	metrics *Metrics
+}
+
+func NewHub(store *Store, pubsub *PubSub, metrics *Metrics) *Hub {
+	return &Hub{
+		rooms:   make(map[string]*Room),
+		store:   store,
+		pubsub:  pubsub,
+		metrics: metrics,
+	}
+}
+
 func newRoom(id string, hub *Hub, initialUpdates [][]byte) *Room {
 	return &Room{
 		id:      id,
@@ -51,6 +68,10 @@ func (r *Room) addClient(c *Client) int {
 	copy(history, r.updates)
 	r.mu.Unlock()
 
+	if r.hub.metrics != nil {
+		r.hub.metrics.ActiveConnections.Add(1)
+	}
+
 	for _, u := range history {
 		c.send <- u
 	}
@@ -62,6 +83,9 @@ func (r *Room) removeClient(c *Client) {
 	if _, ok := r.clients[c]; ok {
 		delete(r.clients, c)
 		close(c.send)
+		if r.hub.metrics != nil {
+			r.hub.metrics.ActiveConnections.Add(-1)
+		}
 	}
 	r.mu.Unlock()
 }
@@ -85,6 +109,9 @@ func (r *Room) broadcastLocal(sender *Client, msg []byte) {
 	for _, c := range recipients {
 		select {
 		case c.send <- msg:
+			if r.hub.metrics != nil {
+				r.hub.metrics.MessagesBroadcast.Add(1)
+			}
 		default:
 		}
 	}
@@ -104,6 +131,11 @@ func (r *Room) handleClientMessage(sender *Client, msg []byte) {
 			defer cancel()
 			if err := r.hub.store.SaveUpdate(ctx, r.id, cp); err != nil {
 				log.Printf("[postgres] save error for room %s: %v", r.id, err)
+				if r.hub.metrics != nil {
+					r.hub.metrics.DBErrors.Add(1)
+				}
+			} else if r.hub.metrics != nil {
+				r.hub.metrics.DBWrites.Add(1)
 			}
 		}()
 	}
@@ -148,21 +180,6 @@ func (c *Client) writePump() {
 		if err := c.conn.WriteMessage(websocket.BinaryMessage, msg); err != nil {
 			break
 		}
-	}
-}
-
-type Hub struct {
-	mu     sync.RWMutex
-	rooms  map[string]*Room
-	store  *Store
-	pubsub *PubSub
-}
-
-func NewHub(store *Store, pubsub *PubSub) *Hub {
-	return &Hub{
-		rooms:  make(map[string]*Room),
-		store:  store,
-		pubsub: pubsub,
 	}
 }
 

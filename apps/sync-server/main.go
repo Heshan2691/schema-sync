@@ -6,6 +6,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,7 +23,8 @@ func main() {
 	dbURL := getEnv("DATABASE_URL", "postgres://schemasync:schemasync_dev_password@localhost:5432/schemasync?sslmode=disable")
 	redisAddr := getEnv("REDIS_ADDR", "localhost:6379")
 
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	// 1. Connect to PostgreSQL using a connection pool
 	dbPool, err := pgxpool.New(ctx, dbURL)
@@ -42,13 +45,15 @@ func main() {
 		log.Fatalf("Failed to initialize DB schema: %v", err)
 	}
 
+	metrics := &Metrics{}
 	pubsub := NewPubSub(rdb)
-	hub := NewHub(store, pubsub)
+	hub := NewHub(store, pubsub, metrics)
 	pubsub.StartSubscriber(ctx, hub.BroadcastFromRemote)
 
 	// 4. Register HTTP routes
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws/", hub.HandleWS)
+	mux.HandleFunc("/metrics", metrics.HandleMetrics(hub))
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		checkCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
@@ -72,10 +77,24 @@ func main() {
 		})
 	})
 
-	log.Printf("Sync server listening on http://localhost:%s", port)
-	if err := http.ListenAndServe(":"+port, mux); err != nil {
-		log.Fatalf("Server error: %v", err)
+	srv := &http.Server{
+		Addr:    ":" + port,
+		Handler: mux,
 	}
+
+	go func() {
+		log.Printf("Sync server listening on http://localhost:%s", port)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("Server error: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("Shutting down gracefully...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+	log.Println("Server exited cleanly.")
 }
 
 func getEnv(key, fallback string) string {
