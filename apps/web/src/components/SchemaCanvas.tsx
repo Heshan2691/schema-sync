@@ -11,191 +11,67 @@ import {
   type Edge,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Code2, Database, Plus } from "lucide-react";
+import {
+  Code2,
+  Database,
+  Plus,
+  Redo2,
+  Undo2,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
 
-import { Column, DatabaseSchema, TableSchema } from "@/lib/schema/types";
+import { useYjsSchema } from "@/lib/crdt/useYjsSchema";
 import { TableNode, TableNodeType } from "./TableNode";
 import { ExportDrawer } from "./ExportDrawer";
 
 const nodeTypes = { tableNode: TableNode };
 
-const INITIAL_SCHEMA: DatabaseSchema = {
-  tables: [
-    {
-      id: "t-users",
-      name: "users",
-      position: { x: 80, y: 100 },
-      columns: [
-        {
-          id: "c-u-id",
-          name: "id",
-          type: "UUID",
-          isPrimaryKey: true,
-          isNullable: false,
-          isUnique: true,
-          defaultValue: "gen_random_uuid()",
-        },
-        {
-          id: "c-u-email",
-          name: "email",
-          type: "VARCHAR",
-          isPrimaryKey: false,
-          isNullable: false,
-          isUnique: true,
-        },
-        {
-          id: "c-u-created",
-          name: "created_at",
-          type: "TIMESTAMP",
-          isPrimaryKey: false,
-          isNullable: false,
-          isUnique: false,
-          defaultValue: "now()",
-        },
-      ],
-    },
-    {
-      id: "t-orders",
-      name: "orders",
-      position: { x: 500, y: 120 },
-      columns: [
-        {
-          id: "c-o-id",
-          name: "id",
-          type: "UUID",
-          isPrimaryKey: true,
-          isNullable: false,
-          isUnique: true,
-        },
-        {
-          id: "c-o-user",
-          name: "user_id",
-          type: "UUID",
-          isPrimaryKey: false,
-          isNullable: false,
-          isUnique: false,
-        },
-        {
-          id: "c-o-total",
-          name: "total",
-          type: "DECIMAL",
-          isPrimaryKey: false,
-          isNullable: false,
-          isUnique: false,
-        },
-      ],
-    },
-  ],
-  relations: [
-    {
-      id: "r-1",
-      sourceTableId: "t-orders",
-      sourceColumnId: "c-o-user",
-      targetTableId: "t-users",
-      targetColumnId: "c-u-id",
-      type: "1:N",
-    },
-  ],
-};
+export function SchemaCanvas({ roomId = "demo-room" }: { roomId?: string }) {
+  const {
+    schema,
+    isLoaded,
+    isOnline,
+    canUndo,
+    canRedo,
+    addTable,
+    renameTable,
+    moveTable,
+    deleteTable,
+    addColumn,
+    updateColumn,
+    deleteColumn,
+    addRelation,
+    deleteRelations,
+    undo,
+    redo,
+  } = useYjsSchema(roomId);
 
-export function SchemaCanvas() {
-  const [schema, setSchema] = useState<DatabaseSchema>(INITIAL_SCHEMA);
   const [showExport, setShowExport] = useState(true);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-
-  // React Flow manages smooth 60fps dragging & internal node measurements
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<TableNodeType>([]);
 
-  const addTable = useCallback(() => {
-    setSchema((prev) => {
-      const newTable: TableSchema = {
-        id: `t-${crypto.randomUUID().slice(0, 8)}`,
-        name: `table_${prev.tables.length + 1}`,
-        position: {
-          x: 150 + prev.tables.length * 40,
-          y: 120 + prev.tables.length * 40,
-        },
-        columns: [
-          {
-            id: `c-${crypto.randomUUID().slice(0, 8)}`,
-            name: "id",
-            type: "UUID",
-            isPrimaryKey: true,
-            isNullable: false,
-            isUnique: true,
-          },
-        ],
-      };
-      return { ...prev, tables: [...prev.tables, newTable] };
-    });
-  }, []);
-
-  const renameTable = useCallback((tableId: string, name: string) => {
-    setSchema((prev) => ({
-      ...prev,
-      tables: prev.tables.map((t) => (t.id === tableId ? { ...t, name } : t)),
-    }));
-  }, []);
-
-  const deleteTable = useCallback((tableId: string) => {
-    setSchema((prev) => ({
-      tables: prev.tables.filter((t) => t.id !== tableId),
-      relations: prev.relations.filter(
-        (r) => r.sourceTableId !== tableId && r.targetTableId !== tableId,
-      ),
-    }));
-  }, []);
-
-  const addColumn = useCallback((tableId: string) => {
-    const newCol: Column = {
-      id: `c-${crypto.randomUUID().slice(0, 8)}`,
-      name: "new_column",
-      type: "VARCHAR",
-      isPrimaryKey: false,
-      isNullable: true,
-      isUnique: false,
+  // Keyboard shortcuts: Ctrl+Z (Undo) and Ctrl+Y / Ctrl+Shift+Z (Redo)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        if (e.shiftKey) {
+          e.preventDefault();
+          redo();
+        } else {
+          e.preventDefault();
+          undo();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+      }
     };
-    setSchema((prev) => ({
-      ...prev,
-      tables: prev.tables.map((t) =>
-        t.id === tableId ? { ...t, columns: [...t.columns, newCol] } : t,
-      ),
-    }));
-  }, []);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [undo, redo]);
 
-  const updateColumn = useCallback(
-    (tableId: string, colId: string, patch: Partial<Column>) => {
-      setSchema((prev) => ({
-        ...prev,
-        tables: prev.tables.map((t) =>
-          t.id === tableId
-            ? {
-                ...t,
-                columns: t.columns.map((c) =>
-                  c.id === colId ? { ...c, ...patch } : c,
-                ),
-              }
-            : t,
-        ),
-      }));
-    },
-    [],
-  );
-
-  const deleteColumn = useCallback((tableId: string, colId: string) => {
-    setSchema((prev) => ({
-      tables: prev.tables.map((t) =>
-        t.id === tableId
-          ? { ...t, columns: t.columns.filter((c) => c.id !== colId) }
-          : t,
-      ),
-      relations: prev.relations.filter(
-        (r) => r.sourceColumnId !== colId && r.targetColumnId !== colId,
-      ),
-    }));
-  }, []);
-
-  // Sync schema.tables -> React Flow nodes while preserving internal measured/dragging state
+  // Sync Yjs schema -> React Flow nodes while preserving internal measured/dragging state
   useEffect(() => {
     setRfNodes((prevNodes) => {
       const prevMap = new Map(prevNodes.map((n) => [n.id, n]));
@@ -227,54 +103,41 @@ export function SchemaCanvas() {
     setRfNodes,
   ]);
 
-  // Save final position back to our schema once dragging finishes
   const onNodeDragStop = useCallback(
     (_: React.MouseEvent, node: TableNodeType) => {
-      setSchema((prev) => ({
-        ...prev,
-        tables: prev.tables.map((t) =>
-          t.id === node.id ? { ...t, position: node.position } : t,
-        ),
-      }));
+      moveTable(node.id, node.position);
     },
-    [],
+    [moveTable],
   );
 
-  const onConnect = useCallback((conn: Connection) => {
-    if (
-      !conn.source ||
-      !conn.target ||
-      !conn.sourceHandle ||
-      !conn.targetHandle
-    ) {
-      return;
-    }
-    const sourceColumnId = conn.sourceHandle.replace(/-source$/, "");
-    const targetColumnId = conn.targetHandle.replace(/-target$/, "");
+  const onConnect = useCallback(
+    (conn: Connection) => {
+      if (
+        !conn.source ||
+        !conn.target ||
+        !conn.sourceHandle ||
+        !conn.targetHandle
+      ) {
+        return;
+      }
+      addRelation({
+        sourceTableId: conn.source,
+        sourceColumnId: conn.sourceHandle.replace(/-source$/, ""),
+        targetTableId: conn.target,
+        targetColumnId: conn.targetHandle.replace(/-target$/, ""),
+        type: "1:N",
+      });
+    },
+    [addRelation],
+  );
 
-    setSchema((prev) => ({
-      ...prev,
-      relations: [
-        ...prev.relations,
-        {
-          id: `r-${crypto.randomUUID().slice(0, 8)}`,
-          sourceTableId: conn.source!,
-          sourceColumnId,
-          targetTableId: conn.target!,
-          targetColumnId,
-          type: "1:N",
-        },
-      ],
-    }));
-  }, []);
-
-  const onEdgesDelete = useCallback((deletedEdges: Edge[]) => {
-    const deletedIds = new Set(deletedEdges.map((e) => e.id));
-    setSchema((prev) => ({
-      ...prev,
-      relations: prev.relations.filter((r) => !deletedIds.has(r.id)),
-    }));
-  }, []);
+  const onEdgesDelete = useCallback(
+    (deletedEdges: Edge[]) => {
+      deleteRelations(deletedEdges.map((e) => e.id));
+      setSelectedEdgeId(null);
+    },
+    [deleteRelations],
+  );
 
   const edges: Edge[] = useMemo(
     () =>
@@ -301,21 +164,61 @@ export function SchemaCanvas() {
   return (
     <div className="flex h-screen w-screen flex-col bg-slate-950 text-white">
       <header className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <Database className="h-5 w-5 text-sky-400" />
-          <span className="font-semibold tracking-tight">SchemaSync</span>
-          <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-400">
-            Stage 2 MVP
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
+            <Database className="h-5 w-5 text-sky-400" />
+            <span className="font-semibold tracking-tight">SchemaSync</span>
+          </div>
+
+          {/* Local-First Status Badge */}
+          <span
+            className={`flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+              isOnline
+                ? "bg-emerald-500/15 text-emerald-300"
+                : "bg-amber-500/15 text-amber-300"
+            }`}
+          >
+            {isOnline ? (
+              <Wifi className="h-3 w-3" />
+            ) : (
+              <WifiOff className="h-3 w-3" />
+            )}
+            {!isLoaded
+              ? "Loading local DB..."
+              : isOnline
+                ? "Saved locally (Online)"
+                : "Offline — Saving locally"}
           </span>
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Undo / Redo */}
+          <div className="flex items-center rounded-lg border border-slate-700">
+            <button
+              onClick={undo}
+              disabled={!canUndo}
+              className="rounded-l-lg px-2 py-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-35"
+              title="Undo (Ctrl+Z)"
+            >
+              <Undo2 className="h-4 w-4" />
+            </button>
+            <button
+              onClick={redo}
+              disabled={!canRedo}
+              className="rounded-r-lg border-l border-slate-700 px-2 py-1.5 text-slate-300 hover:bg-slate-800 disabled:opacity-35"
+              title="Redo (Ctrl+Y)"
+            >
+              <Redo2 className="h-4 w-4" />
+            </button>
+          </div>
+
           <button
             onClick={addTable}
             className="flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-medium text-slate-950 hover:bg-sky-400"
           >
             <Plus className="h-4 w-4" /> Add Table
           </button>
+
           <button
             onClick={() => setShowExport((v) => !v)}
             className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
@@ -335,10 +238,7 @@ export function SchemaCanvas() {
             onNodesChange={onNodesChange}
             onNodeDragStop={onNodeDragStop}
             onConnect={onConnect}
-            onEdgesDelete={(deleted) => {
-              onEdgesDelete(deleted);
-              setSelectedEdgeId(null);
-            }}
+            onEdgesDelete={onEdgesDelete}
             onEdgeClick={(_, edge) => setSelectedEdgeId(edge.id)}
             onPaneClick={() => setSelectedEdgeId(null)}
             fitView
