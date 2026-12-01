@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -15,29 +17,29 @@ const (
 )
 
 var upgrader = websocket.Upgrader{
-	// Allow local Next.js dev server (localhost:3000) to connect
 	CheckOrigin: func(r *http.Request) bool { return true },
 }
 
-// Client represents a single connected browser tab
 type Client struct {
 	conn *websocket.Conn
 	room *Room
 	send chan []byte
 }
 
-// Room holds all connected clients and the accumulated Yjs updates for one board
 type Room struct {
 	id      string
+	hub     *Hub
 	mu      sync.RWMutex
 	clients map[*Client]bool
-	updates [][]byte // Raw binary messages (each starts with MsgDocUpdate)
+	updates [][]byte
 }
 
-func newRoom(id string) *Room {
+func newRoom(id string, hub *Hub, initialUpdates [][]byte) *Room {
 	return &Room{
 		id:      id,
+		hub:     hub,
 		clients: make(map[*Client]bool),
+		updates: initialUpdates,
 	}
 }
 
@@ -45,7 +47,6 @@ func (r *Room) addClient(c *Client) int {
 	r.mu.Lock()
 	r.clients[c] = true
 	count := len(r.clients)
-	// Snapshot existing updates to replay to the newly joined client
 	history := make([][]byte, len(r.updates))
 	copy(history, r.updates)
 	r.mu.Unlock()
@@ -65,15 +66,14 @@ func (r *Room) removeClient(c *Client) {
 	r.mu.Unlock()
 }
 
-func (r *Room) broadcast(sender *Client, msg []byte) {
+// broadcastLocal fans out a message to local clients (and caches doc updates in memory)
+func (r *Room) broadcastLocal(sender *Client, msg []byte) {
 	r.mu.Lock()
 	if len(msg) > 1 && msg[0] == MsgDocUpdate {
-		// Keep a copy in room history so future clients catch up
 		cp := make([]byte, len(msg))
 		copy(cp, msg)
 		r.updates = append(r.updates, cp)
 	}
-	// Collect recipients under lock
 	recipients := make([]*Client, 0, len(r.clients))
 	for c := range r.clients {
 		if c != sender {
@@ -86,8 +86,37 @@ func (r *Room) broadcast(sender *Client, msg []byte) {
 		select {
 		case c.send <- msg:
 		default:
-			// Drop message if a slow client's buffer is full
 		}
+	}
+}
+
+// handleClientMessage handles a message from a directly connected browser tab
+func (r *Room) handleClientMessage(sender *Client, msg []byte) {
+	// 1. Broadcast immediately to local clients on this Go server (<1ms)
+	r.broadcastLocal(sender, msg)
+
+	// 2. Persist document updates asynchronously to PostgreSQL
+	if len(msg) > 1 && msg[0] == MsgDocUpdate && r.hub.store != nil {
+		cp := make([]byte, len(msg))
+		copy(cp, msg)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := r.hub.store.SaveUpdate(ctx, r.id, cp); err != nil {
+				log.Printf("[postgres] save error for room %s: %v", r.id, err)
+			}
+		}()
+	}
+
+	// 3. Publish to Redis Pub/Sub so other Go server instances receive it
+	if r.hub.pubsub != nil {
+		cp := make([]byte, len(msg))
+		copy(cp, msg)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			r.hub.pubsub.Publish(ctx, r.id, cp)
+		}()
 	}
 }
 
@@ -105,7 +134,7 @@ func (c *Client) readPump() {
 			break
 		}
 		if msgType == websocket.BinaryMessage && len(data) > 0 {
-			c.room.broadcast(c, data)
+			c.room.handleClientMessage(c, data)
 		}
 	}
 }
@@ -122,15 +151,18 @@ func (c *Client) writePump() {
 	}
 }
 
-// Hub manages all active rooms
 type Hub struct {
-	mu    sync.RWMutex
-	rooms map[string]*Room
+	mu     sync.RWMutex
+	rooms  map[string]*Room
+	store  *Store
+	pubsub *PubSub
 }
 
-func NewHub() *Hub {
+func NewHub(store *Store, pubsub *PubSub) *Hub {
 	return &Hub{
-		rooms: make(map[string]*Room),
+		rooms:  make(map[string]*Room),
+		store:  store,
+		pubsub: pubsub,
 	}
 }
 
@@ -141,9 +173,38 @@ func (h *Hub) getOrCreateRoom(roomID string) *Room {
 	if r, ok := h.rooms[roomID]; ok {
 		return r
 	}
-	r := newRoom(roomID)
+
+	// Cold room: hydrate history from PostgreSQL
+	var persisted [][]byte
+	if h.store != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		updates, err := h.store.LoadUpdates(ctx, roomID)
+		if err != nil {
+			log.Printf("[postgres] load error for room %s: %v", roomID, err)
+		} else {
+			persisted = updates
+			if len(persisted) > 0 {
+				log.Printf("[room:%s] hydrated %d updates from PostgreSQL", roomID, len(persisted))
+			}
+		}
+	}
+
+	r := newRoom(roomID, h, persisted)
 	h.rooms[roomID] = r
 	return r
+}
+
+// BroadcastFromRemote delivers messages received from another Go server via Redis Pub/Sub
+func (h *Hub) BroadcastFromRemote(roomID string, msg []byte) {
+	h.mu.RLock()
+	room, exists := h.rooms[roomID]
+	h.mu.RUnlock()
+
+	if !exists {
+		return // No local clients in this room on this server
+	}
+	room.broadcastLocal(nil, msg)
 }
 
 func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {

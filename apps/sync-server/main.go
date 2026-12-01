@@ -36,9 +36,18 @@ func main() {
 	})
 	defer rdb.Close()
 
-	// 3. Register HTTP routes
+	// 3. Initialize PostgreSQL schema & Redis Pub/Sub
+	store := NewStore(dbPool)
+	if err := store.InitSchema(ctx); err != nil {
+		log.Fatalf("Failed to initialize DB schema: %v", err)
+	}
+
+	pubsub := NewPubSub(rdb)
+	hub := NewHub(store, pubsub)
+	pubsub.StartSubscriber(ctx, hub.BroadcastFromRemote)
+
+	// 4. Register HTTP routes
 	mux := http.NewServeMux()
-	hub := NewHub()
 	mux.HandleFunc("/ws/", hub.HandleWS)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		checkCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)

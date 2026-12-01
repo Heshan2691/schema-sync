@@ -81,7 +81,11 @@ export function useWebSocketSync(roomId: string, ydoc: Y.Doc | null) {
   useEffect(() => {
     if (!ydoc) return;
 
-    const wsBase = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8081";
+    const params = new URLSearchParams(window.location.search);
+    const wsBase =
+      params.get("ws") ||
+      process.env.NEXT_PUBLIC_WS_URL ||
+      "ws://localhost:8081";
     let closedByCleanup = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let activeWs: WebSocket | null = null;
