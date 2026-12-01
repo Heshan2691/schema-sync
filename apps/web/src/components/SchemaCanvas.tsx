@@ -19,11 +19,13 @@ import {
   Undo2,
   Wifi,
   WifiOff,
+  Users,
 } from "lucide-react";
 
 import { useYjsSchema } from "@/lib/crdt/useYjsSchema";
 import { TableNode, TableNodeType } from "./TableNode";
 import { ExportDrawer } from "./ExportDrawer";
+import { useWebSocketSync } from "@/lib/crdt/useWebSocketSync";
 
 const nodeTypes = { tableNode: TableNode };
 
@@ -34,6 +36,7 @@ export function SchemaCanvas({ roomId = "demo-room" }: { roomId?: string }) {
     isOnline,
     canUndo,
     canRedo,
+    ydoc, // <-- add this line
     addTable,
     renameTable,
     moveTable,
@@ -50,6 +53,7 @@ export function SchemaCanvas({ roomId = "demo-room" }: { roomId?: string }) {
   const [showExport, setShowExport] = useState(true);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<TableNodeType>([]);
+  const { wsStatus, peers, sendCursor } = useWebSocketSync(roomId, ydoc);
 
   // Keyboard shortcuts: Ctrl+Z (Undo) and Ctrl+Y / Ctrl+Shift+Z (Redo)
   useEffect(() => {
@@ -170,29 +174,35 @@ export function SchemaCanvas({ roomId = "demo-room" }: { roomId?: string }) {
             <span className="font-semibold tracking-tight">SchemaSync</span>
           </div>
 
-          {/* Local-First Status Badge */}
           <span
             className={`flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-              isOnline
+              wsStatus === "connected"
                 ? "bg-emerald-500/15 text-emerald-300"
                 : "bg-amber-500/15 text-amber-300"
             }`}
           >
-            {isOnline ? (
+            {wsStatus === "connected" ? (
               <Wifi className="h-3 w-3" />
             ) : (
               <WifiOff className="h-3 w-3" />
             )}
             {!isLoaded
               ? "Loading local DB..."
-              : isOnline
-                ? "Saved locally (Online)"
-                : "Offline — Saving locally"}
+              : wsStatus === "connected"
+                ? `Live Sync (${roomId})`
+                : isOnline
+                  ? "Reconnecting... (Local)"
+                  : "Offline — Saving locally"}
           </span>
+
+          {peers.length > 0 && (
+            <span className="flex items-center gap-1 rounded-full bg-sky-500/15 px-2.5 py-0.5 text-[11px] text-sky-300">
+              <Users className="h-3 w-3" /> {peers.length + 1} online
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Undo / Redo */}
           <div className="flex items-center rounded-lg border border-slate-700">
             <button
               onClick={undo}
@@ -230,7 +240,13 @@ export function SchemaCanvas({ roomId = "demo-room" }: { roomId?: string }) {
       </header>
 
       <div className="flex flex-1 overflow-hidden">
-        <div className="flex-1">
+        <div
+          className="relative flex-1"
+          onMouseMove={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            sendCursor(e.clientX - rect.left, e.clientY - rect.top);
+          }}
+        >
           <ReactFlow
             nodes={rfNodes}
             edges={edges}
@@ -247,6 +263,29 @@ export function SchemaCanvas({ roomId = "demo-room" }: { roomId?: string }) {
             <Controls />
             <MiniMap nodeColor="#334155" maskColor="rgba(15,23,42,0.7)" />
           </ReactFlow>
+
+          {peers.map((peer) => (
+            <div
+              key={peer.clientId}
+              className="pointer-events-none absolute z-50 transition-transform duration-75"
+              style={{
+                transform: `translate(${peer.x}px, ${peer.y}px)`,
+                top: 0,
+                left: 0,
+              }}
+            >
+              <div
+                className="h-3 w-3 rounded-full border-2 border-white shadow"
+                style={{ backgroundColor: peer.color }}
+              />
+              <span
+                className="ml-2 rounded px-1.5 py-0.5 text-[10px] font-semibold text-white shadow"
+                style={{ backgroundColor: peer.color }}
+              >
+                {peer.name}
+              </span>
+            </div>
+          ))}
         </div>
 
         {showExport && <ExportDrawer schema={schema} />}

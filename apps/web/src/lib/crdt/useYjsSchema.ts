@@ -181,6 +181,7 @@ export function useYjsSchema(roomId: string) {
     relations: [],
   });
   const [isLoaded, setIsLoaded] = useState(false);
+  const [ydoc, setYdoc] = useState<Y.Doc | null>(null);
   const [isOnline, setIsOnline] = useState(true);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
@@ -205,6 +206,7 @@ export function useYjsSchema(roomId: string) {
   useEffect(() => {
     const ydoc = new Y.Doc();
     ydocRef.current = ydoc;
+    setYdoc(ydoc);
 
     const yTables = ydoc.getMap<Y.Map<unknown>>("tables");
     const yRelations = ydoc.getMap<Y.Map<unknown>>("relations");
@@ -435,5 +437,6 @@ export function useYjsSchema(roomId: string) {
     deleteRelations,
     undo,
     redo,
+    ydoc,
   };
 }

@@ -38,6 +38,8 @@ func main() {
 
 	// 3. Register HTTP routes
 	mux := http.NewServeMux()
+	hub := NewHub()
+	mux.HandleFunc("/ws/", hub.HandleWS)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		checkCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
